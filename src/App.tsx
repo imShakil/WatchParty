@@ -14,6 +14,7 @@ import { ConfirmModal } from '@/components/modals/ConfirmModal'
 import { RoomExpiredModal } from '@/components/modals/RoomExpiredModal'
 import { LandingPage } from '@/components/landing/LandingPage'
 import { parseCurrentRoute, syncRoomUrl, cleanSensitiveUrlParams } from '@/utils/routeUtils'
+import { isCountdownStreamUrl } from '@/utils/countdownStream'
 import { getHostSession } from '@/utils/sessionUtils'
 import { checkPartyRoomStatus, consumeLaunchToken } from '@/services/firebaseService'
 
@@ -32,6 +33,7 @@ export function App() {
     continueWatchingSolo,
     takeOverAsHost,
     markRoomExpired,
+    enterStandbyCountdown,
     dismissRoomExpired,
     roomId,
     isHost,
@@ -152,12 +154,29 @@ export function App() {
     }
   }, [urlRoom, connectionStatus, startHost])
 
-  // Pre-check direct room URL status in Firestore to detect expired theater early
+  // Pre-check direct room URL status in Firestore to detect expired theater or countdown early
   useEffect(() => {
-    if (!urlRoom || getHostSession(urlRoom) || connectionStatus === 'connected') return
+    if (!urlRoom || getHostSession(urlRoom) || connectionStatus !== 'disconnected' || roomId) return
 
     void checkPartyRoomStatus(urlRoom).then((status) => {
-      if (status.exists && !status.isActive) {
+      if (!status.exists) return
+      if (
+        status.isPermanent &&
+        !status.isLocked &&
+        isCountdownStreamUrl(status.streamUrl || '')
+      ) {
+        setIsWelcomeOpen(false)
+        enterStandbyCountdown(urlRoom, {
+          title: status.title,
+          streamUrl: status.streamUrl,
+          posterUrl: status.posterUrl,
+        })
+        if (status.isActive) {
+          void joinRoom(urlRoom)
+        }
+        return
+      }
+      if (!status.isActive) {
         setIsWelcomeOpen(false)
         if (status.isPermanent) {
           setStandbyOwnerUid(status.ownerUid)
@@ -170,7 +189,7 @@ export function App() {
         }
       }
     })
-  }, [urlRoom, markRoomExpired, connectionStatus])
+  }, [urlRoom, roomId, markRoomExpired, enterStandbyCountdown, joinRoom, connectionStatus])
 
   const handleHostParty = (
     streamUrl?: string,
@@ -421,6 +440,45 @@ export function App() {
               <span>Host disconnected. Reconnecting ({hostReconnectCountdown}s)...</span>
             </div>
           )}
+
+          {/* Permanent Room Standby Countdown Pill */}
+          {isRoomStandby &&
+            !isRoomExpired &&
+            !isHost &&
+            isCountdownStreamUrl(roomMetadata.streamUrl) && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '1rem',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 35,
+                  background: 'rgba(18, 21, 31, 0.88)',
+                  backdropFilter: 'blur(10px)',
+                  border: '1px solid rgba(251, 191, 36, 0.35)',
+                  borderRadius: '999px',
+                  padding: '0.42rem 1rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
+                  color: '#fde68a',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <span
+                  style={{
+                    width: '7px',
+                    height: '7px',
+                    borderRadius: '50%',
+                    background: '#f59e0b',
+                  }}
+                />
+                <span>Host on Standby • Auto-joins when live</span>
+              </div>
+            )}
         </div>
 
         {/* Right: Live Chat & Participants Sidebar */}

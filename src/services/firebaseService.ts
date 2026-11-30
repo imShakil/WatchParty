@@ -459,6 +459,31 @@ export async function updatePartyRoomHeartbeat(
 }
 
 /**
+ * Sync the active stream URL and title to Firestore so standby/joining guests see the latest stream.
+ */
+export async function updatePartyRoomStream(
+  roomId: string,
+  streamUrl: string,
+  title?: string,
+  posterUrl?: string
+): Promise<void> {
+  const { firestore } = getFirebase()
+  if (!firestore || !roomId || !streamUrl) return
+
+  try {
+    const roomRef = doc(firestore, 'party_rooms', roomId)
+    await updateDoc(roomRef, {
+      streamUrl,
+      ...(title ? { title } : {}),
+      ...(posterUrl ? { posterUrl } : {}),
+      lastActiveAt: serverTimestamp(),
+    })
+  } catch {
+    // Non-fatal if offline or room closed
+  }
+}
+
+/**
  * Check room status in Firestore before attempting or after losing connection
  */
 export async function checkPartyRoomStatus(roomId: string): Promise<{

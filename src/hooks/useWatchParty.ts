@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import confetti from 'canvas-confetti'
 import { peerService } from '@/services/peerService'
 import { parseMediaUrl } from '@/utils/mediaUrl'
+import { isCountdownStreamUrl } from '@/utils/countdownStream'
 import { parseCurrentRoute } from '@/utils/routeUtils'
 import {
   saveHostSession,
@@ -17,6 +18,7 @@ import {
   updatePartyRoomParticipantCount,
   updatePartyRoomHeartbeat,
   updatePartyRoomPermanent,
+  updatePartyRoomStream,
   checkPartyRoomStatus,
   checkRoomIdEligibility,
   endPartyRoom,
@@ -84,6 +86,7 @@ export function useWatchParty() {
   const isRoomLockedRef = useRef<boolean>(false)
   const roomPasscodeRef = useRef<string>('')
   const isPermanentRef = useRef<boolean>(false)
+  const streamUrlRef = useRef<string>('')
   const joinPasscodeRef = useRef<string>('')
   const isJoinRejectedRef = useRef<boolean>(false)
 
@@ -94,6 +97,10 @@ export function useWatchParty() {
   useEffect(() => {
     isRoomLockedRef.current = isRoomLocked
   }, [isRoomLocked])
+
+  useEffect(() => {
+    streamUrlRef.current = roomMetadata.streamUrl
+  }, [roomMetadata.streamUrl])
 
   useEffect(() => {
     roomPasscodeRef.current = roomPasscode
@@ -402,7 +409,10 @@ export function useWatchParty() {
         setRemoteStream(null)
       }
 
-      const parsed = isP2P ? { normalizedUrl: streamUrl, title } : parseMediaUrl(streamUrl, title)
+      const preserveRawUrl = isP2P || isCountdownStreamUrl(streamUrl)
+      const parsed = preserveRawUrl
+        ? { normalizedUrl: streamUrl, title }
+        : parseMediaUrl(streamUrl, title)
       const newMeta: RoomMetadata = {
         ...roomMetadata,
         streamUrl: parsed.normalizedUrl,
@@ -413,6 +423,14 @@ export function useWatchParty() {
       setRoomMetadata(newMeta)
       if (isHost && newMeta.roomId) {
         saveHostSession(newMeta.roomId, newMeta)
+        if (!isP2P) {
+          void updatePartyRoomStream(
+            newMeta.roomId,
+            newMeta.streamUrl,
+            newMeta.roomTitle,
+            newMeta.posterUrl
+          )
+        }
       }
       addSystemNotice(`Stream changed to: ${newMeta.roomTitle}`)
 
@@ -966,7 +984,6 @@ export function useWatchParty() {
         }
 
         case 'ROOM_CLOSED': {
-          addSystemNotice('The host has ended this watch party.')
           if (hostReconnectTimerRef.current) {
             clearInterval(hostReconnectTimerRef.current)
             hostReconnectTimerRef.current = null
@@ -974,8 +991,21 @@ export function useWatchParty() {
           setIsHostReconnecting(false)
           peerService.cleanup()
           setConnectionStatus('disconnected')
-          setIsRoomExpired(true)
-          setRoomExpiredReason('The host has ended this watch party.')
+          if (
+            isPermanentRef.current &&
+            !isRoomLockedRef.current &&
+            isCountdownStreamUrl(streamUrlRef.current)
+          ) {
+            setIsRoomStandby(true)
+            setIsRoomExpired(false)
+            addSystemNotice(
+              'Host left. Staying on countdown — auto-connecting when host returns.'
+            )
+          } else {
+            addSystemNotice('The host has ended this watch party.')
+            setIsRoomExpired(true)
+            setRoomExpiredReason('The host has ended this watch party.')
+          }
           break
         }
       }
@@ -1131,6 +1161,29 @@ export function useWatchParty() {
         // Verify room in Firestore first if available
         const roomStatus = await checkPartyRoomStatus(cleanId)
         if (roomStatus.exists && !roomStatus.isActive) {
+          if (
+            roomStatus.isPermanent &&
+            !roomStatus.isLocked &&
+            isCountdownStreamUrl(roomStatus.streamUrl || '')
+          ) {
+            setIsRoomStandby(true)
+            setIsPermanent(true)
+            isPermanentRef.current = true
+            setRoomMetadata((prev) => ({
+              ...prev,
+              roomId: cleanId,
+              roomTitle: roomStatus.title || prev.roomTitle,
+              streamUrl: roomStatus.streamUrl || prev.streamUrl,
+              posterUrl: roomStatus.posterUrl || prev.posterUrl,
+              isPermanent: true,
+            }))
+            setIsRoomExpired(false)
+            setConnectionStatus('disconnected')
+            addSystemNotice(
+              'Host is currently away. Watching countdown — auto-connecting when host goes live.'
+            )
+            return
+          }
           if (roomStatus.isPermanent) {
             setIsRoomStandby(true)
             setRoomMetadata((prev) => ({
@@ -1158,7 +1211,34 @@ export function useWatchParty() {
           setRoomMetadata((prev) => ({ ...prev, roomTitle: roomStatus.title || prev.roomTitle }))
         }
 
-        await peerService.initGuest(cleanId)
+        try {
+          await peerService.initGuest(cleanId)
+        } catch (peerErr: unknown) {
+          const peerMsg = peerErr instanceof Error ? peerErr.message : ''
+          if (
+            (peerMsg === 'ROOM_EXPIRED' || peerMsg.includes('ROOM_EXPIRED')) &&
+            roomStatus.exists &&
+            roomStatus.isPermanent &&
+            !roomStatus.isLocked &&
+            isCountdownStreamUrl(roomStatus.streamUrl || '')
+          ) {
+            setIsRoomStandby(true)
+            setIsPermanent(true)
+            isPermanentRef.current = true
+            setRoomMetadata((prev) => ({
+              ...prev,
+              roomId: cleanId,
+              roomTitle: roomStatus.title || prev.roomTitle,
+              streamUrl: roomStatus.streamUrl || prev.streamUrl,
+              posterUrl: roomStatus.posterUrl || prev.posterUrl,
+              isPermanent: true,
+            }))
+            setIsRoomExpired(false)
+            setConnectionStatus('disconnected')
+            return
+          }
+          throw peerErr
+        }
 
         logPartyEvent('party_joined', {
           roomId: cleanId,
@@ -1246,9 +1326,21 @@ export function useWatchParty() {
           hostReconnectTimerRef.current = null
         }
         setIsHostReconnecting(false)
-        setIsRoomExpired(true)
-        setRoomExpiredReason('The host did not return. The watch party has ended.')
         setConnectionStatus('disconnected')
+        if (
+          isPermanentRef.current &&
+          !isRoomLockedRef.current &&
+          isCountdownStreamUrl(streamUrlRef.current)
+        ) {
+          setIsRoomStandby(true)
+          setIsRoomExpired(false)
+          addSystemNotice(
+            'Host is away. Staying on countdown — auto-connecting when host returns.'
+          )
+        } else {
+          setIsRoomExpired(true)
+          setRoomExpiredReason('The host did not return. The watch party has ended.')
+        }
       }
     }, 1000)
   }, [isHost, addSystemNotice])
@@ -1560,6 +1652,31 @@ export function useWatchParty() {
     })
   }, [getCurrentPlaybackTime, roomMetadata, startHost])
 
+  const enterStandbyCountdown = useCallback(
+    (
+      targetRoomId: string,
+      meta: { title?: string; streamUrl?: string; posterUrl?: string }
+    ) => {
+      const cleanId = targetRoomId.trim()
+      setRoomId(cleanId)
+      setIsHost(false)
+      setIsPermanent(true)
+      isPermanentRef.current = true
+      setIsRoomStandby(true)
+      setIsRoomExpired(false)
+      setConnectionStatus('disconnected')
+      setRoomMetadata((prev) => ({
+        ...prev,
+        roomId: cleanId,
+        roomTitle: meta.title || prev.roomTitle,
+        streamUrl: meta.streamUrl || prev.streamUrl,
+        posterUrl: meta.posterUrl || prev.posterUrl,
+        isPermanent: true,
+      }))
+    },
+    []
+  )
+
   const markRoomExpired = useCallback((reason?: string, standby?: boolean) => {
     setIsRoomStandby(Boolean(standby))
     setIsRoomExpired(true)
@@ -1684,6 +1801,30 @@ export function useWatchParty() {
       return next
     })
   }, [userName, addSystemNotice])
+
+  // Auto-connect guests watching a standby permanent countdown once host goes live
+  useEffect(() => {
+    if (
+      !isRoomStandby ||
+      isRoomExpired ||
+      isHost ||
+      !roomId ||
+      connectionStatus !== 'disconnected' ||
+      !isCountdownStreamUrl(roomMetadata.streamUrl)
+    ) {
+      return
+    }
+
+    const timer = window.setInterval(() => {
+      void checkPartyRoomStatus(roomId).then((status) => {
+        if (status.exists && status.isActive) {
+          void joinRoom(roomId)
+        }
+      })
+    }, 8000)
+
+    return () => window.clearInterval(timer)
+  }, [isRoomStandby, isRoomExpired, isHost, roomId, connectionStatus, roomMetadata.streamUrl, joinRoom])
 
   // Host embed watch-clock ticker (tracks elapsed movie time for ?startAt= guest sync)
   useEffect(() => {
@@ -1814,6 +1955,7 @@ export function useWatchParty() {
     isHostReconnecting,
     hostReconnectCountdown,
     markRoomExpired,
+    enterStandbyCountdown,
     dismissRoomExpired,
     continueWatchingSolo,
     takeOverAsHost,
