@@ -11,6 +11,8 @@ interface WelcomeModalProps {
   initialTitleParam: string | null
   userName: string
   user?: FirebaseUser | null
+  isAuthLoading?: boolean
+  authError?: string | null
   onSignIn?: () => Promise<FirebaseUser | null>
   onSaveName: (name: string) => void
   onHostParty: (
@@ -30,6 +32,8 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
   initialTitleParam,
   userName,
   user,
+  isAuthLoading = false,
+  authError = null,
   onSignIn,
   onSaveName,
   onHostParty,
@@ -48,22 +52,29 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
 
   if (!isOpen) return null
 
-  const handleStartHosting = () => {
+  const handleStartHosting = async () => {
     if (slugEligibility.status === 'invalid' || slugEligibility.status === 'checking') return
-    onSaveName(name.trim() || userName)
+    if (!user) {
+      if (!onSignIn) return
+      const authed = await onSignIn()
+      if (!authed || authed.isAnonymous) return
+      onSaveName(authed.displayName || name.trim() || userName)
+    } else {
+      onSaveName(user.displayName || name.trim() || userName)
+    }
     const sanitizedSlug = sanitizeRoomIdInput(customRoomId.trim())
     onHostParty(
       streamUrl,
       streamTitle,
       sanitizedSlug || undefined,
       undefined,
-      Boolean(user && isPermanent)
+      Boolean(isPermanent)
     )
   }
 
   const handleJoinExisting = () => {
     if (!joinCode.trim()) return
-    onSaveName(name.trim() || userName)
+    onSaveName(user?.displayName || name.trim() || userName)
     onJoinParty(joinCode.trim())
   }
 
@@ -111,56 +122,78 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
           </p>
         </div>
 
-        {/* Username Selection (auto-filled when signed in with Google) */}
-        {user ? (
+        {/* Auth / Profile / Guest Nickname */}
+        {isAuthLoading ? (
           <div
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.55rem',
-              padding: '0.6rem 0.9rem',
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-subtle)',
-              fontSize: '0.86rem',
+              padding: '2rem 1rem',
+              textAlign: 'center',
+              color: 'var(--text-muted)',
+              fontSize: '0.9rem',
             }}
           >
-            {user.photoURL ? (
-              <img
-                src={user.photoURL}
-                alt={user.displayName || 'User'}
-                style={{ width: '22px', height: '22px', borderRadius: '50%', objectFit: 'cover' }}
-              />
-            ) : (
-              <User size={15} color="var(--accent-purple)" />
-            )}
-            <span style={{ color: 'var(--text-muted)' }}>Joining as</span>
-            <strong style={{ color: '#fff' }}>{user.displayName || name}</strong>
+            Checking your Google session...
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-            <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <User size={14} color="var(--accent-purple)" /> Your Nickname
-            </label>
-            <input
-              type="text"
-              value={name}
-              maxLength={25}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Enter your name"
-              style={{
-                padding: '0.75rem 0.85rem',
-                borderRadius: 'var(--radius-md)',
-                background: 'var(--bg-secondary)',
-                border: '1px solid var(--border-subtle)',
-                color: 'var(--text-main)',
-                fontSize: '0.9rem',
-                outline: 'none',
-              }}
-            />
-          </div>
-        )}
+          <>
+            {user ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.55rem',
+                  padding: '0.6rem 0.9rem',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: '0.86rem',
+                }}
+              >
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'User'}
+                    style={{ width: '22px', height: '22px', borderRadius: '50%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <User size={15} color="var(--accent-purple)" />
+                )}
+                <span style={{ color: 'var(--text-muted)' }}>Joining as</span>
+                <strong style={{ color: '#fff' }}>{user.displayName || userName}</strong>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                <label
+                  style={{
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    color: 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                  }}
+                >
+                  <User size={14} color="var(--accent-purple)" /> Your Nickname (Guest)
+                </label>
+                <input
+                  type="text"
+                  value={name}
+                  maxLength={25}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Enter your name"
+                  style={{
+                    padding: '0.75rem 0.85rem',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-main)',
+                    fontSize: '0.9rem',
+                    outline: 'none',
+                  }}
+                />
+              </div>
+            )}
 
         {/* If Invite Room Param is present in URL */}
         {initialRoomParam ? (
@@ -351,7 +384,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                 )}
               </div>
               <button
-                onClick={handleStartHosting}
+                onClick={() => void handleStartHosting()}
                 disabled={slugEligibility.status === 'invalid' || slugEligibility.status === 'checking'}
                 className="btn-action btn-primary"
                 style={{
@@ -363,9 +396,12 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                       : 1,
                 }}
               >
-                <Play size={16} fill="#fff" />
-                <span>Create Room</span>
+                {user ? <Play size={16} fill="#fff" /> : <LogIn size={16} />}
+                <span>{user ? 'Create Room' : 'Sign in with Google to Host'}</span>
               </button>
+              {!user && authError && (
+                <p style={{ fontSize: '0.74rem', color: '#f87171', margin: 0 }}>{authError}</p>
+              )}
             </div>
 
             {/* Join Room Box */}
@@ -417,6 +453,8 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
               </button>
             </div>
           </div>
+        )}
+          </>
         )}
 
         <div style={{ textAlign: 'center', fontSize: '0.75rem', color: 'var(--text-dim)' }}>

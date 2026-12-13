@@ -19,7 +19,7 @@ import { getHostSession } from '@/utils/sessionUtils'
 import { checkPartyRoomStatus, consumeLaunchToken } from '@/services/firebaseService'
 
 export function App() {
-  const { user, signIn, logOut } = usePartyAuth()
+  const { user, isAuthenticated, isAuthLoading, authError, signIn, logOut } = usePartyAuth()
   const [standbyOwnerUid, setStandbyOwnerUid] = useState<string | undefined>(undefined)
 
   const {
@@ -147,16 +147,24 @@ export function App() {
 
   // Auto-restore host status on page reload if this client hosted this room
   useEffect(() => {
-    if (!urlRoom || connectionStatus !== 'disconnected') return
+    if (!urlRoom || connectionStatus !== 'disconnected' || isAuthLoading || !isAuthenticated) return
     const savedHost = getHostSession(urlRoom)
     if (savedHost) {
       startHost(urlRoom, savedHost.roomMetadata)
     }
-  }, [urlRoom, connectionStatus, startHost])
+  }, [urlRoom, connectionStatus, isAuthLoading, isAuthenticated, startHost])
 
   // Pre-check direct room URL status in Firestore to detect expired theater or countdown early
   useEffect(() => {
-    if (!urlRoom || getHostSession(urlRoom) || connectionStatus !== 'disconnected' || roomId) return
+    if (
+      !urlRoom ||
+      getHostSession(urlRoom) ||
+      connectionStatus !== 'disconnected' ||
+      roomId ||
+      isAuthLoading
+    ) {
+      return
+    }
 
     void checkPartyRoomStatus(urlRoom).then((status) => {
       if (!status.exists) return
@@ -189,7 +197,15 @@ export function App() {
         }
       }
     })
-  }, [urlRoom, roomId, markRoomExpired, enterStandbyCountdown, joinRoom, connectionStatus])
+  }, [
+    urlRoom,
+    roomId,
+    markRoomExpired,
+    enterStandbyCountdown,
+    joinRoom,
+    connectionStatus,
+    isAuthLoading,
+  ])
 
   const handleHostParty = (
     streamUrl?: string,
@@ -198,6 +214,10 @@ export function App() {
     posterUrl?: string,
     permanentFlag?: boolean
   ) => {
+    if (!isAuthenticated) {
+      void signIn()
+      return
+    }
     const defaultStream =
       urlStream || streamUrl || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'
     const defaultTitle = urlTitle || title || 'DekhoPrime Watch Party'
@@ -292,7 +312,9 @@ export function App() {
       <>
         <LandingPage
           userName={userName}
-          user={user}
+          user={isAuthenticated ? user : null}
+          isAuthLoading={isAuthLoading}
+          authError={authError}
           onSignIn={signIn}
           onSignOut={logOut}
           onSaveName={updateUserName}
@@ -521,7 +543,9 @@ export function App() {
         initialStreamParam={urlStream}
         initialTitleParam={urlTitle}
         userName={userName}
-        user={user}
+        user={isAuthenticated ? user : null}
+        isAuthLoading={isAuthLoading}
+        authError={authError}
         onSignIn={signIn}
         onSaveName={updateUserName}
         onHostParty={handleHostParty}

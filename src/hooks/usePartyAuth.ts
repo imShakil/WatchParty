@@ -4,6 +4,9 @@ import {
   subscribeToAuth,
   signInWithGoogle,
   signOutUser,
+  isGoogleUser,
+  syncSsoSession,
+  restoreSsoSession,
 } from '@/services/firebaseService'
 
 export function usePartyAuth() {
@@ -12,11 +15,39 @@ export function usePartyAuth() {
   const [authError, setAuthError] = useState<string | null>(null)
 
   useEffect(() => {
+    let cancelled = false
+    let attemptedSsoRestore = false
+
     const unsub = subscribeToAuth((nextUser) => {
+      if (cancelled) return
+
+      if (nextUser && isGoogleUser(nextUser)) {
+        void syncSsoSession(nextUser)
+        setUser(nextUser)
+        setIsAuthLoading(false)
+        return
+      }
+
+      if (!nextUser && !attemptedSsoRestore) {
+        attemptedSsoRestore = true
+        void restoreSsoSession().then((restored) => {
+          if (cancelled) return
+          if (!restored) {
+            setUser(null)
+            setIsAuthLoading(false)
+          }
+        })
+        return
+      }
+
       setUser(nextUser)
       setIsAuthLoading(false)
     })
-    return () => unsub()
+
+    return () => {
+      cancelled = true
+      unsub()
+    }
   }, [])
 
   const signIn = useCallback(async (): Promise<User | null> => {
@@ -41,6 +72,7 @@ export function usePartyAuth() {
 
   return {
     user,
+    isAuthenticated: isGoogleUser(user),
     isAuthLoading,
     authError,
     signIn,

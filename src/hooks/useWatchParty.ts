@@ -1054,16 +1054,17 @@ export function useWatchParty() {
           setMessages(cached)
         }
 
-        const parsed = parseMediaUrl(
-          initialMeta?.streamUrl || '',
-          initialMeta?.roomTitle,
-          initialMeta?.sourceType
-        )
+        const rawStream = initialMeta?.streamUrl || ''
+        const parsed = isCountdownStreamUrl(rawStream)
+          ? { normalizedUrl: rawStream, title: initialMeta?.roomTitle, mediaType: 'direct' as const }
+          : parseMediaUrl(rawStream, initialMeta?.roomTitle, initialMeta?.sourceType)
         const initCap = Math.max(2, Math.min(15, initialMeta?.maxCapacity ?? 10))
         const initLocked = Boolean(initialMeta?.isLocked)
         const initPasscode = initialMeta?.passcode || ''
         const currentUid = getCurrentUserUid()
-        const initPermanent = Boolean(initialMeta?.isPermanent && currentUid)
+        const initPermanent = Boolean(
+          initialMeta?.isPermanent && (currentUid || initialMeta?.ownerUid)
+        )
         const ownerUid = initPermanent ? initialMeta?.ownerUid || currentUid || undefined : undefined
         setMaxCapacity(initCap)
         maxCapacityRef.current = initCap

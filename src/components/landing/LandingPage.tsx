@@ -41,6 +41,8 @@ import { sanitizeRoomIdInput } from '@/utils/roomValidation'
 interface LandingPageProps {
   userName: string
   user?: FirebaseUser | null
+  isAuthLoading?: boolean
+  authError?: string | null
   onSignIn?: () => Promise<FirebaseUser | null>
   onSignOut?: () => Promise<void>
   onSaveName: (name: string) => void
@@ -214,6 +216,8 @@ const PREVIEW_SCENES = [
 export const LandingPage: React.FC<LandingPageProps> = ({
   userName,
   user,
+  isAuthLoading = false,
+  authError = null,
   onSignIn,
   onSignOut,
   onSaveName,
@@ -262,36 +266,47 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   }, [user?.uid])
 
-  const handleHost = (e: React.FormEvent) => {
+  const ensureGoogleAuth = useCallback(async (): Promise<FirebaseUser | null> => {
+    if (user && !user.isAnonymous) return user
+    if (!onSignIn) return null
+    const authed = await onSignIn()
+    return authed && !authed.isAnonymous ? authed : null
+  }, [user, onSignIn])
+
+  const handleHost = async (e: React.FormEvent) => {
     e.preventDefault()
     if (slugEligibility.status === 'invalid' || slugEligibility.status === 'checking') return
-    onSaveName(name.trim() || userName)
+    const authed = await ensureGoogleAuth()
+    if (!authed) return
+    onSaveName(authed.displayName || userName)
     const sanitizedSlug = sanitizeRoomIdInput(customSlug.trim())
     onHostParty(
       undefined,
       partyName.trim() || 'My Watch Party',
       sanitizedSlug || undefined,
       undefined,
-      Boolean(user && isPermanent)
+      Boolean(isPermanent)
     )
   }
 
   const handleJoin = (e: React.FormEvent) => {
     e.preventDefault()
     if (!joinCode.trim()) return
-    onSaveName(name.trim() || userName)
+    onSaveName(user?.displayName || name.trim() || userName)
     onJoinParty(joinCode.trim())
   }
 
   const handleQuickStartParty = useCallback(
-    (item: FeaturedTitle) => {
-      onSaveName(name.trim() || userName)
+    async (item: FeaturedTitle) => {
+      const authed = await ensureGoogleAuth()
+      if (!authed) return
+      onSaveName(authed.displayName || userName)
       const cleanSlug = item.id.toLowerCase().replace(/[^a-z0-9]/g, '')
       const randSuffix = Math.random().toString(36).substring(2, 6)
       const slug = `dpwp-${cleanSlug}-${randSuffix}`
       onHostParty(item.streamUrl, `${item.title} Watch Party`, slug, item.poster)
     },
-    [name, userName, onSaveName, onHostParty]
+    [ensureGoogleAuth, userName, onSaveName, onHostParty]
   )
 
   return (
@@ -633,47 +648,56 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Hosting as
               </span>
               <span style={{ fontSize: '0.88rem', color: '#fff', fontWeight: 700 }}>
-                {user.displayName || name}
+                {user.displayName || userName}
               </span>
             </div>
           ) : (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-                padding: '0.5rem 1.15rem',
-                background: 'rgba(15, 17, 23, 0.88)',
-                backdropFilter: 'blur(16px)',
-                border: '1px solid rgba(255, 255, 255, 0.15)',
-                borderRadius: 'var(--radius-full)',
-                marginBottom: '2.5rem',
-                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
-              }}
-            >
-              <User size={15} color="#ea383e" />
-              <span style={{ fontSize: '0.825rem', color: 'var(--text-dim)', fontWeight: 500 }}>
-                Your Name:
-              </span>
-              <input
-                type="text"
-                value={name}
-                maxLength={25}
-                onChange={(e) => {
-                  setName(e.target.value)
-                  onSaveName(e.target.value)
-                }}
-                placeholder="Viewer Name"
+            <div style={{ marginBottom: '2.25rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.6rem' }}>
+              <div
                 style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--text-main)',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  outline: 'none',
-                  width: '135px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  padding: '0.5rem 1.15rem',
+                  background: 'rgba(15, 17, 23, 0.88)',
+                  backdropFilter: 'blur(16px)',
+                  border: '1px solid rgba(255, 255, 255, 0.15)',
+                  borderRadius: 'var(--radius-full)',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
                 }}
-              />
+              >
+                <User size={15} color="#ea383e" />
+                <span style={{ fontSize: '0.825rem', color: 'var(--text-dim)', fontWeight: 500 }}>
+                  Your Name:
+                </span>
+                <input
+                  type="text"
+                  value={name}
+                  maxLength={25}
+                  onChange={(e) => {
+                    setName(e.target.value)
+                    onSaveName(e.target.value)
+                  }}
+                  placeholder="Viewer Name"
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--text-main)',
+                    fontSize: '0.85rem',
+                    fontWeight: 600,
+                    outline: 'none',
+                    width: '135px',
+                  }}
+                />
+              </div>
+              {isAuthLoading && (
+                <span style={{ fontSize: '0.76rem', color: 'var(--text-dim)' }}>
+                  Checking Google session...
+                </span>
+              )}
+              {authError && (
+                <span style={{ fontSize: '0.78rem', color: '#f87171' }}>{authError}</span>
+              )}
             </div>
           )}
 
@@ -886,8 +910,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       : 1,
                 }}
               >
-                <Play size={16} fill="#fff" />
-                <span>Create Watch Room</span>
+                {user ? <Play size={16} fill="#fff" /> : <LogIn size={16} />}
+                <span>{user ? 'Create Watch Room' : 'Sign in with Google to Host'}</span>
                 <ChevronRight size={16} />
               </button>
             </form>

@@ -112,7 +112,13 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
   const [isMuted, setIsMuted] = useState<boolean>(false)
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false)
   const [isBuffering, setIsBuffering] = useState<boolean>(false)
+  const [streamError, setStreamError] = useState<string | null>(null)
+  const [streamRetryNonce, setStreamRetryNonce] = useState<number>(0)
   const [showControls, setShowControls] = useState<boolean>(true)
+  const onBufferingRef = useRef(onBuffering)
+  useEffect(() => {
+    onBufferingRef.current = onBuffering
+  }, [onBuffering])
   const [showHostOnlyNotice, setShowHostOnlyNotice] = useState<boolean>(false)
   const hideControlsTimer = useRef<number | null>(null)
   const hostOnlyNoticeTimer = useRef<number | null>(null)
@@ -315,42 +321,83 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
     const video = videoRef.current
     if (!video || !normalizedUrl || isEmbed || isCustomPlatformPlayer) return
 
+    setStreamError(null)
+    setIsBuffering(true)
+
     let hls: Hls | null = null
     let dashPlayer: dashjs.MediaPlayerClass | null = null
+    let networkRetries = 0
+    let mediaRetries = 0
+    let settled = false
 
-    if (mediaType === 'dash' || normalizedUrl.toLowerCase().includes('.mpd')) {
+    const markReady = () => {
+      settled = true
+      setIsBuffering(false)
+      onBufferingRef.current(false)
+      setStreamError(null)
+    }
+
+    const loadTimeout = window.setTimeout(() => {
+      if (!settled && video.readyState < 2) {
+        setIsBuffering(false)
+        onBufferingRef.current(false)
+        setStreamError('Stream timed out while loading. Check the URL or try another stream.')
+      }
+    }, 15000)
+
+    const isDashSource = mediaType === 'dash' || normalizedUrl.toLowerCase().includes('.mpd')
+    const isHlsSource = mediaType === 'hls' || normalizedUrl.toLowerCase().includes('.m3u8')
+
+    if (isDashSource) {
       dashPlayer = dashjs.MediaPlayer().create()
       dashPlayer.initialize(video, normalizedUrl, false)
-    } else if (normalizedUrl.includes('.m3u8') && Hls.isSupported()) {
+    } else if (isHlsSource && Hls.isSupported()) {
       hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: true,
+        lowLatencyMode: false,
         backBufferLength: 90,
+        maxBufferLength: 30,
       })
 
-      hls.loadSource(normalizedUrl)
-      hls.attachMedia(video)
+      hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+        hls?.loadSource(normalizedUrl)
+      })
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        markReady()
+      })
+
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (!settled) markReady()
+      })
 
       hls.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) {
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              hls?.startLoad()
-              break
-            case Hls.ErrorTypes.MEDIA_ERROR:
-              hls?.recoverMediaError()
-              break
-            default:
-              hls?.destroy()
-              break
-          }
+        if (!data.fatal) return
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
+          networkRetries += 1
+          hls?.startLoad()
+          return
         }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1
+          hls?.recoverMediaError()
+          return
+        }
+        settled = true
+        window.clearTimeout(loadTimeout)
+        hls?.destroy()
+        setIsBuffering(false)
+        onBufferingRef.current(false)
+        setStreamError('Unable to load HLS stream. The server may be offline or blocking CORS.')
       })
+
+      hls.attachMedia(video)
     } else {
       video.src = normalizedUrl
     }
 
     return () => {
+      window.clearTimeout(loadTimeout)
       if (hls) {
         hls.destroy()
       }
@@ -358,7 +405,7 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
         dashPlayer.reset()
       }
     }
-  }, [normalizedUrl, isEmbed, isCustomPlatformPlayer, mediaType, videoRef])
+  }, [normalizedUrl, isEmbed, isCustomPlatformPlayer, mediaType, videoRef, streamRetryNonce])
 
   // Video event listeners
   useEffect(() => {
@@ -393,6 +440,9 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
     const handlePause = () => setIsPlaying(false)
     const handleTimeUpdate = () => {
       setCurrentTime(video.currentTime)
+      if (video.readyState >= 2) {
+        setIsBuffering(false)
+      }
       if (video.buffered.length > 0 && video.duration) {
         const bufferedEnd = video.buffered.end(video.buffered.length - 1)
         setBufferedPercent((bufferedEnd / video.duration) * 100)
@@ -409,24 +459,36 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
     const handleCanPlay = () => {
       setIsBuffering(false)
       onBuffering(false)
+      setStreamError(null)
+    }
+    const handleMediaError = () => {
+      setIsBuffering(false)
+      onBuffering(false)
+      setStreamError((prev) => prev || 'Stream failed to load or format is unsupported.')
     }
 
     video.addEventListener('play', handlePlay)
     video.addEventListener('pause', handlePause)
     video.addEventListener('timeupdate', handleTimeUpdate)
     video.addEventListener('loadedmetadata', handleLoadedMetadata)
+    video.addEventListener('loadeddata', handleCanPlay)
     video.addEventListener('waiting', handleWaiting)
     video.addEventListener('playing', handleCanPlay)
     video.addEventListener('canplay', handleCanPlay)
+    video.addEventListener('canplaythrough', handleCanPlay)
+    video.addEventListener('error', handleMediaError)
 
     return () => {
       video.removeEventListener('play', handlePlay)
       video.removeEventListener('pause', handlePause)
       video.removeEventListener('timeupdate', handleTimeUpdate)
       video.removeEventListener('loadedmetadata', handleLoadedMetadata)
+      video.removeEventListener('loadeddata', handleCanPlay)
       video.removeEventListener('waiting', handleWaiting)
       video.removeEventListener('playing', handleCanPlay)
       video.removeEventListener('canplay', handleCanPlay)
+      video.removeEventListener('canplaythrough', handleCanPlay)
+      video.removeEventListener('error', handleMediaError)
     }
   }, [
     videoRef,
@@ -1465,7 +1527,7 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
           />
 
           {/* Buffering Spinner */}
-          {isBuffering && (
+          {isBuffering && !streamError && (
             <div
               style={{
                 position: 'absolute',
@@ -1495,6 +1557,57 @@ export const PartyPlayer: React.FC<PartyPlayerProps> = ({
                 <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>
                   Buffering Stream...
                 </span>
+              </div>
+            </div>
+          )}
+
+          {/* Stream Error Overlay */}
+          {streamError && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'rgba(0, 0, 0, 0.72)',
+                zIndex: 22,
+                padding: '1.25rem',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '0.75rem',
+                  maxWidth: '380px',
+                  textAlign: 'center',
+                  padding: '1.25rem 1.5rem',
+                  borderRadius: 'var(--radius-lg)',
+                  background: 'var(--bg-surface)',
+                  border: '1px solid rgba(234, 56, 62, 0.35)',
+                  boxShadow: 'var(--shadow-glass)',
+                }}
+              >
+                <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#fca5a5' }}>
+                  Stream Unavailable
+                </span>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                  {streamError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStreamError(null)
+                    setStreamRetryNonce((n) => n + 1)
+                  }}
+                  className="btn-action btn-primary"
+                  style={{ padding: '0.45rem 1rem', fontSize: '0.8rem' }}
+                >
+                  <RefreshCw size={14} />
+                  <span>Retry Stream</span>
+                </button>
               </div>
             </div>
           )}

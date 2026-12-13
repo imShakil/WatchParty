@@ -4,6 +4,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  signInWithCustomToken,
   signOut,
   onAuthStateChanged,
   type Auth,
@@ -103,16 +105,93 @@ export function subscribeToAuth(callback: (user: User | null) => void): () => vo
   return onAuthStateChanged(auth, callback)
 }
 
+const SSO_BASE_URL = (import.meta.env.VITE_SSO_URL || 'https://auth.dekhoprime.live').replace(
+  /\/$/,
+  ''
+)
+let pendingSsoRestore: Promise<User | null> | null = null
+
+export function isGoogleUser(user: User | null | undefined): boolean {
+  return Boolean(user && !user.isAnonymous)
+}
+
+export async function syncSsoSession(user: User | null | undefined): Promise<void> {
+  if (!user || !isGoogleUser(user) || typeof window === 'undefined') return
+  try {
+    const idToken = await user.getIdToken()
+    await fetch(`${SSO_BASE_URL}/session`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
+  } catch {
+    // Non-fatal if SSO worker is unreachable
+  }
+}
+
+export async function restoreSsoSession(): Promise<User | null> {
+  if (typeof window === 'undefined') return null
+  if (pendingSsoRestore) return pendingSsoRestore
+
+  pendingSsoRestore = (async () => {
+    try {
+      const { auth } = getFirebase()
+      if (!auth) return null
+      const res = await fetch(`${SSO_BASE_URL}/token`, {
+        method: 'GET',
+        credentials: 'include',
+      })
+      if (!res.ok) return null
+      const data = (await res.json()) as { customToken?: string }
+      if (!data.customToken) return null
+      const cred = await signInWithCustomToken(auth, data.customToken)
+      return cred.user
+    } catch {
+      return null
+    } finally {
+      pendingSsoRestore = null
+    }
+  })()
+
+  return pendingSsoRestore
+}
+
+export async function clearSsoSession(): Promise<void> {
+  if (typeof window === 'undefined') return
+  try {
+    await fetch(`${SSO_BASE_URL}/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    })
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function signInWithGoogle(): Promise<User | null> {
   const { auth } = getFirebase()
   if (!auth) return null
   const provider = new GoogleAuthProvider()
-  const result = await signInWithPopup(auth, provider)
-  return result.user
+  try {
+    const result = await signInWithPopup(auth, provider)
+    void syncSsoSession(result.user)
+    return result.user
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: string }).code)
+        : ''
+    if (code === 'auth/popup-blocked' || code === 'auth/cancelled-popup-request') {
+      await signInWithRedirect(auth, provider)
+      return null
+    }
+    throw err
+  }
 }
 
 export async function signOutUser(): Promise<void> {
   const { auth } = getFirebase()
+  await clearSsoSession()
   if (!auth) return
   await signOut(auth)
 }

@@ -47,6 +47,18 @@ export class PeerService {
     return new Promise((resolve, reject) => {
       this.cleanup()
 
+      if (typeof window !== 'undefined') {
+        const releaseOnUnload = () => {
+          try {
+            this.peer?.destroy()
+          } catch {
+            // ignore
+          }
+        }
+        window.addEventListener('pagehide', releaseOnUnload, { once: true })
+        window.addEventListener('beforeunload', releaseOnUnload, { once: true })
+      }
+
       const peerInstance = roomId
         ? new Peer(roomId, { config: { iceServers: ICE_SERVERS } })
         : new Peer({ config: { iceServers: ICE_SERVERS } })
@@ -101,6 +113,18 @@ export class PeerService {
     this.isHost = false
     return new Promise((resolve, reject) => {
       this.cleanup()
+
+      if (typeof window !== 'undefined') {
+        const releaseOnUnload = () => {
+          try {
+            this.peer?.destroy()
+          } catch {
+            // ignore
+          }
+        }
+        window.addEventListener('pagehide', releaseOnUnload, { once: true })
+        window.addEventListener('beforeunload', releaseOnUnload, { once: true })
+      }
 
       const peerInstance = new Peer({ config: { iceServers: ICE_SERVERS } })
       this.peer = peerInstance
